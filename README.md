@@ -22,6 +22,48 @@ python -m venv .venv
 
 3. Open http://127.0.0.1:5000. Keep that terminal open. Stop with Ctrl+C. You may set `$env:APP_PORT="5001"` before starting if 5000 is occupied.
 
+## Running the app on the SMU server from Windows (via the repository)
+
+Use this when you want the app to run on the course server and view it from your own Windows PC. No local Python install is needed — the app runs on the server; your PC only needs PowerShell and a browser.
+
+1. Clone the repository (do this on the course server, or anywhere you can reach it):
+
+```powershell
+git clone https://github.com/A00425511/5540_team_3_proj.git
+```
+
+If the repo is already cloned on the server, run `git pull` inside it first to get the latest version.
+2. Open PowerShell on your PC and SSH into the course server with port forwarding:
+
+```powershell
+ssh -L 5000:localhost:5000 u05@dbcourse.cs-smu.ca
+```
+
+The `-L` flag is what makes the app visible on your PC — without it, the app runs on the server but your browser can't reach it. Use your own assigned server username (u05 is an example).
+3. In that SSH session, set up and start the app:
+
+```bash
+cd 5540_team_3_proj/webapp
+python3 -m venv venv
+venv/bin/pip install -r requirements.txt
+venv/bin/python app.py
+```
+
+Leave this window open — the app lives in it. If your SSH session didn't include `-L`, open a second PowerShell window and run the same `ssh -L ...` command there; the tunnel can live in its own window.
+4. Open http://localhost:5000 in your browser on your PC. The app shows Step 1 of 2 — "Connect to your database".
+5. Fill in the wizard (mode: SMU / remote server via SSH):
+   - SSH server: dbcourse.cs-smu.ca, port 22, username: your server account (e.g. u05), password: your server password
+   - MySQL host: 127.0.0.1, port 3306, username: your authorized project account (for Team 3: u23), password: the u23 password, database: u23
+   - Click "Connect & check database". Step 2 is the main app.
+6. If you see "Connection failed: SSH host key is not trusted": the app won't try your password until the server's fingerprint is verified — changing passwords won't help. On your PC, run:
+
+```powershell
+ssh-keygen -F dbcourse.cs-smu.ca -l
+```
+
+Compare the ED25519 fingerprint it prints with the one the page shows ("Observed: SHA256:..."). If they match, paste the full SHA256 value into the "Verified host fingerprint" field and try again. Only paste it in if it matches your own known_hosts — never accept an unknown fingerprint blind.
+Stop the app with Ctrl+C in the app window, then exit the SSH session(s).
+
 ## Linux / macOS / SMU shell
 
 From the extracted folder:
