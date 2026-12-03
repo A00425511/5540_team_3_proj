@@ -4,7 +4,7 @@
 <p>Adds a new software product together with its features.
    This writes to the <b>Software</b> and <b>SoftwareFeature</b> tables
    in a single transaction.</p>
-<form method="post">
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}">
   <label>Brand</label>
   <input type="text" name="brand" required>
   <label>Product type</label>

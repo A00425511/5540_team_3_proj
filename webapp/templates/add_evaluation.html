@@ -5,7 +5,7 @@
    This writes to the <b>User</b>, <b>RegisteredUser</b> and
    <b>Evaluation</b> tables in a single transaction — if any part fails
    (duplicate username/email, score outside 1–10), nothing is saved.</p>
-<form method="post">
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}">
   <label>Username</label>
   <input type="text" name="username" required>
   <label>Email (optional)</label>

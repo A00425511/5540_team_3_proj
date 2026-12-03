@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block content %}
 <h2>Rankings — N-best / N-worst software</h2>
-<form method="post">
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}">
   <label>How many (N)</label>
   <input type="number" name="n" min="1" max="50" value="{{ params.n }}">
   <label>Criterion</label>

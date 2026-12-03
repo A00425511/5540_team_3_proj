@@ -1,43 +1,125 @@
-"""Software Evaluation and Comparison System — web app (MCDA 5540 Team Project).
-
-Flask app on top of the team's MySQL database (see create_tables.sql).
-Tables: User, RegisteredUser, Admin, ProductType, Software, Evaluation,
-        Feature, SoftwareFeature, Collection, CollectionItem.
-
-Run:
-    pip install -r requirements.txt
-    export MYSQL_PASSWORD='<your mysql password>'
-    python app.py
-Then open http://127.0.0.1:5000
-
-On the course server MySQL runs on localhost, so the defaults work there.
-If you run this on your laptop, point MYSQL_HOST at the server (or an
-SSH tunnel) and set DB_USER / MYSQL_DATABASE accordingly.
-"""
-
+"""MCDA 5540 software evaluation — portable private web application."""
+import atexit
 import os
-
-from flask import Flask, flash, redirect, render_template, request, url_for
-import mysql.connector
+import secrets
+from flask import Flask, abort, flash, g, redirect, render_template, request, session, url_for
 from mysql.connector import Error as MySQLError
+from connection import Connection, TABLES, SMU_DATA, ident
 
 app = Flask(__name__)
-app.secret_key = os.environ.get("FLASK_SECRET_KEY", "dev-key-change-me")
+app.secret_key = secrets.token_hex(32)
+app.config.update(MAX_CONTENT_LENGTH=65*1024*1024, SESSION_COOKIE_HTTPONLY=True,
+                  SESSION_COOKIE_SAMESITE='Strict', TRUSTED_HOSTS=['127.0.0.1', 'localhost'])
+state = Connection()
+atexit.register(state.close)
 
-DB_CONFIG = {
-    "host": os.environ.get("MYSQL_HOST", "localhost"),
-    "user": os.environ.get("DB_USER", "u23"),
-    "password": os.environ.get("MYSQL_PASSWORD", ""),
-    "database": os.environ.get("MYSQL_DATABASE", "u23"),
-}
+@app.context_processor
+def setup_context():
+    if 'csrf' not in session:
+        session['csrf'] = secrets.token_hex(24)
+    return dict(connected=state.ready, connection_label=state.label, csrf=session['csrf'])
 
-# Allowlist for the "show table" page — table names can't be passed as
-# query parameters, so we only ever run SELECTs on names from this list.
-TABLES = [
-    "User", "RegisteredUser", "Admin", "ProductType", "Software",
-    "Evaluation", "Feature", "SoftwareFeature", "Collection",
-    "CollectionItem",
-]
+@app.before_request
+def guard():
+    if request.method == 'POST':
+        if not secrets.compare_digest(request.form.get('csrf', ''), session.get('csrf', '!')):
+            abort(400, 'Invalid form token. Reload the page and try again.')
+    if request.endpoint not in ('connect', 'schema', 'disconnect', 'static') and not state.ready:
+        return redirect(url_for('schema' if state.config else 'connect'))
+
+@app.after_request
+def private_response(response):
+    response.headers['Cache-Control'] = 'no-store'
+    response.headers['X-Frame-Options'] = 'DENY'
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    response.headers['Referrer-Policy'] = 'no-referrer'
+    return response
+
+@app.route('/connect', methods=['GET','POST'])
+def connect():
+    if state.config:
+        return redirect(url_for('index' if state.ready else 'schema'))
+    if request.method == 'POST':
+        state.close()
+        try:
+            mode = request.form['mode']
+            if mode not in ('ssh','direct'):
+                raise ValueError('Choose a connection mode.')
+            database = request.form['mysql_database'].strip()
+            ident(database)
+            if database.lower() in ('mysql','sys','information_schema','performance_schema'):
+                raise ValueError('Choose a project database, not a system database.')
+            if mode == 'ssh':
+                state.connect_ssh(request.form['ssh_host'].strip(), int(request.form['ssh_port']),
+                                  request.form['ssh_user'].strip(), request.form['ssh_password'], request.form['fingerprint'])
+            host, port = state.endpoint(request.form['mysql_host'].strip(), int(request.form['mysql_port']))
+            state.config = dict(host=host, port=port, user=request.form['mysql_user'].strip(),
+                                password=request.form['mysql_password'], connection_timeout=10)
+            state.database = database
+            state.mode = mode
+            state.label = database + ' · ' + (request.form['ssh_host'] if mode == 'ssh' else request.form['mysql_host'])
+            state.inspect()
+            return redirect(url_for('schema'))
+        except Exception as exc:
+            state.close()
+            flash('Connection failed: ' + safe_error(exc))
+    return render_template('connect.html')
+
+
+def safe_error(exc):
+    # Avoid showing connection strings, credentials or raw dataset contents.
+    if isinstance(exc, ValueError):
+        if type(exc).__name__ in ('JSONDecodeError','UnicodeDecodeError'):
+            return 'Invalid JSON file or encoding.'
+        return str(exc)
+    if isinstance(exc, MySQLError):
+        return f'MySQL error {exc.errno}: check credentials, permissions, server availability and schema.'
+    return type(exc).__name__ + ': check server availability, permissions, credentials and file path.'
+
+@app.route('/schema', methods=['GET','POST'])
+def schema():
+    if not state.config:
+        return redirect(url_for('connect'))
+    if state.ready:
+        return redirect(url_for('index'))
+    try:
+        status = state.inspect()
+        if request.method == 'POST':
+            action = request.form.get('action')
+            seed = request.form.get('seed') == 'yes' and action != 'use'
+            if action == 'reset' and request.form.get('confirm') != 'RESET ' + state.database:
+                raise ValueError('Type RESET followed by the exact database name to confirm.')
+            if action not in ('use','create','reset'):
+                raise ValueError('Select a schema action.')
+            if action == 'create' and status['present']:
+                raise ValueError('Project tables already exist. Select use or reset.')
+            if action == 'reset' and status['incompatible']:
+                raise ValueError('Incompatible objects detected; resolve manually first.')
+            # Read/validate data and authenticate to Mongo before any destructive DDL.
+            docs = state.mongo_documents(request.form, request.files.get('dataset')) if seed else None
+            state.prepare(action)
+            if docs is not None:
+                state.import_documents(docs)
+                flash(f'Imported {len(docs)} products and {sum(len(d["scores"]) for d in docs)} evaluations.')
+            state.ready = True
+            return redirect(url_for('index'))
+    except Exception as exc:
+        flash('Setup could not finish: ' + safe_error(exc) + ' Check schema status before retrying. MySQL table changes may already have been committed.')
+        try:
+            status = state.inspect()
+        except Exception:
+            return render_template('setup_error.html')
+    return render_template('schema.html', status=status, database=state.database, smu_data=SMU_DATA)
+
+@app.post('/disconnect')
+def disconnect():
+    state.close()
+    session.clear()
+    return redirect(url_for('connect'))
+
+@app.errorhandler(MySQLError)
+def database_error(exc):
+    return render_template('setup_error.html', error=safe_error(exc)), 503
 
 # Ranking criteria: form value -> SQL expression + display label.
 CRITERIA = {
@@ -51,7 +133,18 @@ CRITERIA = {
 
 
 def get_db():
-    return mysql.connector.connect(**DB_CONFIG)
+    conn = state.mysql()
+    g.db_connections = getattr(g, 'db_connections', []) + [conn]
+    return conn
+
+
+@app.teardown_request
+def close_request_connections(exc):
+    for conn in getattr(g, 'db_connections', []):
+        try:
+            conn.close()
+        except Exception:
+            pass
 
 
 # ---------------------------------------------------------------- home
@@ -308,4 +401,7 @@ def search():
 
 
 if __name__ == "__main__":
-    app.run(debug=True)
+    port = int(os.environ.get('APP_PORT', '5000'))
+    print(f'\nOpen http://127.0.0.1:{port}\n', flush=True)
+    from waitress import serve
+    serve(app, host='127.0.0.1', port=port, threads=1, channel_timeout=900)

@@ -1,2 +1,5 @@
-flask
-mysql-connector-python
+Flask>=3.1,<4
+mysql-connector-python>=9,<30
+paramiko>=3.5,<6
+pymongo>=4.10,<5
+waitress>=3,<4

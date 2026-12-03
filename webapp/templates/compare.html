@@ -2,7 +2,7 @@
 {% block content %}
 <h2>Compare software</h2>
 <p>Pick two or more products to see their average scores side by side.</p>
-<form method="post">
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}">
   {% for sid, brand in software_list %}
     <label><input type="checkbox" name="software_ids" value="{{ sid }}"> {{ brand }}</label>
   {% endfor %}
